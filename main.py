@@ -1,8 +1,10 @@
+import sqlite3
 import tkinter as tk
-from tkinter import ttk
+from pathlib import Path
+from tkinter import messagebox, ttk
 
 
-def main():
+def main(db_path=Path(__file__).with_name("contacts.sqlite3")):
     window = tk.Tk()
     window.title("Электронная записная книжка")
     window.geometry("560x320")
@@ -26,12 +28,30 @@ def main():
         table.heading(column, text=title)
         table.column(column, width=160)
     table.pack(fill="both", expand=True)
+    try:
+        db = sqlite3.connect(db_path)
+        db.execute("CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, "
+                   "name TEXT NOT NULL, phone TEXT NOT NULL)")
+        for saved in db.execute("SELECT name, phone FROM contacts ORDER BY id"):
+            table.insert("", "end", values=saved)
+    except sqlite3.Error as error:
+        messagebox.showerror("Не удалось открыть записную книжку", str(error), parent=window)
+        window.destroy()
+        return
+    if table.get_children():
+        status.configure(text=f"Контактов в списке: {len(table.get_children())}")
 
     def save():
         full_name, number = name.get().strip(), phone.get().strip()
         if not full_name or not number:
             status.configure(text="Заполните имя и телефон.")
             (name if not full_name else phone).focus_set()
+            return
+        try:
+            with db:
+                db.execute("INSERT INTO contacts(name, phone) VALUES (?, ?)", (full_name, number))
+        except sqlite3.Error as error:
+            messagebox.showerror("Не удалось сохранить контакт", str(error), parent=window)
             return
         row = table.insert("", "end", values=(full_name, number))
         table.see(row)
@@ -43,7 +63,10 @@ def main():
     ttk.Button(form, text="Сохранить", command=save).grid(row=1, column=2)
     phone.bind("<Return>", lambda event: save())
     name.focus_set()
-    window.mainloop()
+    try:
+        window.mainloop()
+    finally:
+        db.close()
 
 
 if __name__ == "__main__":
