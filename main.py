@@ -7,6 +7,7 @@ from tkinter import filedialog, messagebox, ttk
 from database import AddressBook
 from contact import Contact
 from editor import edit_contact
+from export_csv import export_contacts
 from search import select_contacts
 
 
@@ -70,7 +71,7 @@ class Notebook(ttk.Frame):
         actions = ttk.Frame(content)
         actions.pack(fill="x")
         for name, action in (("Изменить", self.edit),
-                             ("Удалить", self.delete)):
+                             ("Удалить", self.delete), ("Экспорт CSV", self.export)):
             ttk.Button(actions, text=name, command=action).pack(side="left", padx=3)
         self.status = ttk.Label(actions)
         self.status.pack(side="right")
@@ -158,6 +159,13 @@ class Notebook(ttk.Frame):
                 parent=self):
             self.book.delete(key)
             self.refresh()
+
+    def export(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if path:
+            export_contacts(path, self.rows)
+            self.status.configure(text=f"Экспортировано: {len(self.rows)}")
 
 
 def main():
