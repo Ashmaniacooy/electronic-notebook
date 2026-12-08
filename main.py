@@ -92,11 +92,32 @@ def main(db_path=Path(__file__).with_name("contacts.sqlite3")):
         table.see(row)
         clear_form()
 
+    def delete():
+        if not table.selection():
+            status.configure(text="Выберите контакт для удаления.")
+            return
+        key = table.selection()[0]
+        if not messagebox.askyesno("Удаление", f"Удалить контакт «{table.set(key, 'name')}»?",
+                                   parent=window):
+            return
+        try:
+            with db:
+                db.execute("DELETE FROM contacts WHERE id=?", (key,))
+        except sqlite3.Error as error:
+            messagebox.showerror("Не удалось удалить контакт", str(error), parent=window)
+            return
+        table.delete(key)
+        if editing == key:
+            clear_form()
+        if editing is None:
+            status.configure(text=f"Контактов в списке: {len(table.get_children())}")
+
     ttk.Button(form, text="Сохранить", command=save).grid(row=1, column=2)
     cancel = ttk.Button(form, text="Отмена", command=clear_form)
     cancel.grid(row=1, column=3)
     cancel.grid_remove()
     ttk.Button(actions, text="Изменить", command=edit).pack(side="left")
+    ttk.Button(actions, text="Удалить", command=delete).pack(side="left", padx=6)
     phone.bind("<Return>", lambda event: save())
     name.focus_set()
     try:
