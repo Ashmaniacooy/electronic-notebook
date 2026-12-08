@@ -1,129 +1,187 @@
 import sqlite3
+import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
+
+from database import AddressBook
+from contact import Contact
+from editor import edit_contact
+from search import select_contacts
 
 
-def main(db_path=Path(__file__).with_name("contacts.sqlite3")):
-    window = tk.Tk()
-    window.title("Электронная записная книжка")
-    window.geometry("560x320")
-    page = ttk.Frame(window, padding=24)
-    page.pack(fill="both", expand=True)
-    ttk.Label(page, text="Контакты", font=("Segoe UI", 18)).pack(anchor="w")
-    ttk.Separator(page).pack(fill="x", pady=12)
-    form = ttk.Frame(page)
-    form.pack(fill="x")
-    form.columnconfigure((0, 1), weight=1)
-    ttk.Label(form, text="Имя").grid(row=0, column=0, sticky="w")
-    ttk.Label(form, text="Телефон").grid(row=0, column=1, sticky="w")
-    name = ttk.Entry(form)
-    phone = ttk.Entry(form)
-    name.grid(row=1, column=0, sticky="ew", padx=(0, 8))
-    phone.grid(row=1, column=1, sticky="ew", padx=(0, 8))
-    status = ttk.Label(page, text="Список контактов пуст.")
-    status.pack(anchor="w", pady=6)
-    actions = ttk.Frame(page)
-    actions.pack(side="bottom", fill="x")
-    table = ttk.Treeview(page, columns=("name", "phone"), show="headings", height=5,
-                         selectmode="browse")
-    for column, title in (("name", "Имя"), ("phone", "Телефон")):
-        table.heading(column, text=title)
-        table.column(column, width=160)
-    table.pack(fill="both", expand=True)
-    try:
-        db = sqlite3.connect(db_path)
-        db.execute("CREATE TABLE IF NOT EXISTS contacts (id INTEGER PRIMARY KEY, "
-                   "name TEXT NOT NULL, phone TEXT NOT NULL)")
-        for key, title, number in db.execute("SELECT id, name, phone FROM contacts ORDER BY id"):
-            table.insert("", "end", iid=str(key), values=(title, number))
-    except sqlite3.Error as error:
-        messagebox.showerror("Не удалось открыть записную книжку", str(error), parent=window)
-        window.destroy()
-        return
-    if table.get_children():
-        status.configure(text=f"Контактов в списке: {len(table.get_children())}")
+class Notebook(ttk.Frame):
+    def __init__(self, root, book, demo=False):
+        super().__init__(root)
+        self.book = book
+        self.demo = demo
+        self.pack(fill="both", expand=True)
+        self.query = tk.StringVar()
+        self.category = tk.StringVar()
+        self.reverse = tk.BooleanVar()
+        banner = tk.Frame(self, bg="#184b49", padx=22, pady=14)
+        banner.pack(fill="x")
+        title = "Демонстрационная книжка" if demo else "Моя записная книжка"
+        tk.Label(banner, text=title, bg="#184b49", fg="white",
+                 font=("Segoe UI", 19, "bold")).pack(side="left")
+        ttk.Button(banner, text="+ Добавить контакт", command=self.add).pack(side="right")
+        body = ttk.Frame(self, padding=14)
+        body.pack(fill="both", expand=True)
+        sidebar = tk.Frame(body, bg="#e8f1ee", padx=10, pady=12)
+        sidebar.pack(side="left", fill="y", padx=(0, 14))
+        tk.Label(sidebar, text="Категории", bg="#e8f1ee", fg="#184b49",
+                 font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(0, 8))
+        self.groups = tk.Listbox(sidebar, width=19, borderwidth=0,
+                                 highlightthickness=0, activestyle="none",
+                                 exportselection=False, bg="#e8f1ee",
+                                 selectbackground="#276a63", selectforeground="white",
+                                 font=("Segoe UI", 11))
+        self.groups.pack(fill="both", expand=True)
+        self.groups.bind("<<ListboxSelect>>", self.pick_category)
+        content = ttk.Frame(body)
+        content.pack(side="left", fill="both", expand=True)
+        filters = ttk.Frame(content)
+        filters.pack(fill="x")
+        ttk.Label(filters, text="Поиск").pack(side="left")
+        ttk.Entry(filters, textvariable=self.query).pack(
+            side="left", fill="x", expand=True, padx=6)
+        ttk.Checkbutton(filters, text="Я → А", variable=self.reverse,
+                        command=self.refresh).pack(side="left")
+        area = ttk.Frame(content)
+        area.pack(fill="both", expand=True, pady=12)
+        ttk.Style(root).configure("Contacts.Treeview", rowheight=32)
+        self.table = ttk.Treeview(area, style="Contacts.Treeview", columns=("name", "phone", "email", "cat"),
+                                  show="headings", selectmode="browse")
+        for col, title in zip(self.table["columns"],
+                              ("Имя", "Телефон", "Почта", "Категория")):
+            self.table.heading(col, text=title)
+            self.table.column(col, width=130, minwidth=65)
+        scroll = ttk.Scrollbar(area, command=self.table.yview)
+        scroll.pack(side="right", fill="y")
+        self.table.configure(yscrollcommand=scroll.set)
+        self.table.pack(fill="both", expand=True)
+        self.table.tag_configure("stripe", background="#f0f6f4")
+        self.empty = ttk.Frame(area, padding=14)
+        self.empty_title = ttk.Label(self.empty, font=("Segoe UI", 14, "bold"))
+        self.empty_title.pack()
+        self.empty_action = ttk.Button(self.empty)
+        self.empty_action.pack(pady=8)
+        self.example = ttk.Button(self.empty, text="Открыть демопример", command=self.open_demo)
+        actions = ttk.Frame(content)
+        actions.pack(fill="x")
+        for name, action in (("Изменить", self.edit),
+                             ("Удалить", self.delete)):
+            ttk.Button(actions, text=name, command=action).pack(side="left", padx=3)
+        self.status = ttk.Label(actions)
+        self.status.pack(side="right")
+        self.table.bind("<Double-1>", lambda event: self.edit())
+        self.query.trace_add("write", lambda *_: self.refresh())
+        self.refresh()
 
-    editing = None
+    def pick_category(self, event):
+        selected = self.groups.curselection()
+        if selected:
+            category = ([""] + self.categories)[selected[0]]
+            if self.category.get() != category:
+                self.category.set(category)
+                self.refresh()
 
-    def clear_form():
-        nonlocal editing
-        editing = None
-        name.delete(0, "end")
-        phone.delete(0, "end")
-        cancel.grid_remove()
-        status.configure(text=f"Контактов в списке: {len(table.get_children())}")
-        name.focus_set()
+    def clear_filters(self):
+        self.category.set("")
+        self.query.set("")
 
-    def edit():
-        nonlocal editing
-        if not table.selection():
-            status.configure(text="Выберите контакт для изменения.")
-            return
-        clear_form()
-        editing = table.selection()[0]
-        name.insert(0, table.set(editing, "name"))
-        phone.insert(0, table.set(editing, "phone"))
-        status.configure(text="Редактирование: " + name.get())
-        cancel.grid()
+    def open_demo(self):
+        window = tk.Toplevel(self)
+        window.title("Демопример — изменения до закрытия окна")
+        window.geometry("940x510")
+        book = AddressBook(":memory:")
+        for name, email, category in (
+                ("Анна Миронова", "anna@example.org", "Учёба"),
+                ("Илья Серов", "ilya@example.org", "Друзья"),
+                ("Мария Белова", "maria@example.org", "Работа"),
+                ("Павел Юдин", "pavel@example.org", "Учёба")):
+            book.save(Contact.from_fields(name, "", email, category))
+        Notebook(window, book, demo=True)
+        window.bind("<Destroy>", lambda event: book.db.close()
+                    if event.widget is window else None)
 
-    def save():
-        full_name, number = name.get().strip(), phone.get().strip()
-        if not full_name or not number:
-            status.configure(text="Заполните имя и телефон.")
-            (name if not full_name else phone).focus_set()
-            return
-        try:
-            with db:
-                if editing is None:
-                    key = db.execute("INSERT INTO contacts(name, phone) VALUES (?, ?)",
-                                     (full_name, number)).lastrowid
-                else:
-                    db.execute("UPDATE contacts SET name=?, phone=? WHERE id=?",
-                               (full_name, number, editing))
-        except sqlite3.Error as error:
-            messagebox.showerror("Не удалось сохранить контакт", str(error), parent=window)
-            return
-        if editing is None:
-            row = table.insert("", "end", iid=str(key), values=(full_name, number))
+    def refresh(self):
+        entries = self.book.entries()
+        self.categories = sorted({c.category for _, c in entries}, key=str.casefold)
+        if self.category.get() not in self.categories:
+            self.category.set("")
+        self.groups.delete(0, "end")
+        self.groups.insert("end", "Все контакты", *self.categories)
+        selected = ([""] + self.categories).index(self.category.get())
+        self.groups.selection_set(selected)
+        self.groups.see(selected)
+        self.rows = select_contacts(entries, self.query.get(),
+                                    self.category.get(), self.reverse.get())
+        self.table.delete(*self.table.get_children())
+        for index, (key, c) in enumerate(self.rows):
+            self.table.insert("", "end", iid=str(key),
+                              tags=("stripe",) if index % 2 else (),
+                              values=(c.name, c.phone, c.email, c.category))
+        if self.rows:
+            self.empty.place_forget()
         else:
-            row = editing
-            table.item(row, values=(full_name, number))
-        table.see(row)
-        clear_form()
+            self.empty.place(relx=.5, rely=.55, anchor="center")
+            self.empty_title.configure(text="Контакты не найдены" if entries
+                                       else "Добавьте первый контакт")
+            self.empty_action.configure(text="Сбросить фильтры" if entries else "Создать контакт",
+                                        command=self.clear_filters if entries else self.add)
+            if not entries and not self.demo:
+                self.example.pack()
+            else:
+                self.example.pack_forget()
+        self.status.configure(text=f"Контактов: {len(self.rows)}")
 
-    def delete():
-        if not table.selection():
-            status.configure(text="Выберите контакт для удаления.")
-            return
-        key = table.selection()[0]
-        if not messagebox.askyesno("Удаление", f"Удалить контакт «{table.set(key, 'name')}»?",
-                                   parent=window):
-            return
-        try:
-            with db:
-                db.execute("DELETE FROM contacts WHERE id=?", (key,))
-        except sqlite3.Error as error:
-            messagebox.showerror("Не удалось удалить контакт", str(error), parent=window)
-            return
-        table.delete(key)
-        if editing == key:
-            clear_form()
-        if editing is None:
-            status.configure(text=f"Контактов в списке: {len(table.get_children())}")
+    def add(self):
+        edit_contact(self, self.book, self.refresh, self.categories)
 
-    ttk.Button(form, text="Сохранить", command=save).grid(row=1, column=2)
-    cancel = ttk.Button(form, text="Отмена", command=clear_form)
-    cancel.grid(row=1, column=3)
-    cancel.grid_remove()
-    ttk.Button(actions, text="Изменить", command=edit).pack(side="left")
-    ttk.Button(actions, text="Удалить", command=delete).pack(side="left", padx=6)
-    phone.bind("<Return>", lambda event: save())
-    name.focus_set()
+    def selected(self):
+        selection = self.table.selection()
+        if selection:
+            return int(selection[0])
+        messagebox.showinfo("Контакты", "Выберите строку в таблице.", parent=self)
+
+    def edit(self):
+        key = self.selected()
+        if key is not None:
+            edit_contact(self, self.book, self.refresh, self.categories,
+                         key, dict(self.rows)[key])
+
+    def delete(self):
+        key = self.selected()
+        if key is not None and messagebox.askyesno(
+                "Удаление", f"Удалить контакт «{dict(self.rows)[key].name}»?",
+                parent=self):
+            self.book.delete(key)
+            self.refresh()
+
+
+def main():
+    root = tk.Tk()
+    root.title("Электронная записная книжка")
+    root.geometry("940x510")
+    root.minsize(760, 410)
+
+    def report_error(kind, error, traceback):
+        messagebox.showerror("Ошибка", str(error), parent=root)
+
+    root.report_callback_exception = report_error
     try:
-        window.mainloop()
+        entry = sys.executable if getattr(sys, "frozen", False) else __file__
+        book = AddressBook(Path(entry).with_name("contacts.sqlite3"))
+    except sqlite3.Error as exc:
+        report_error(type(exc), exc, None)
+        root.destroy()
+        return
+    try:
+        Notebook(root, book)
+        root.mainloop()
     finally:
-        db.close()
+        book.db.close()
 
 
 if __name__ == "__main__":
